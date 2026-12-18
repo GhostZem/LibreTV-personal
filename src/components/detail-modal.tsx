@@ -6,6 +6,7 @@ import { api } from '@/lib/client-api';
 import type { SearchResultItem, VideoDetail } from '@/lib/types';
 import { buildWatchUrl } from '@/lib/utils';
 import { formatRemarks } from '@/lib/remarks';
+import { FavoriteButton } from './favorites';
 import { SmartImage } from './smart-image';
 import { useAppStore, resolveSource } from '@/lib/store';
 import { useToast } from './toast';
@@ -90,6 +91,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
 
   if (!item) return null;
 
+  const favoriteSource = resolveSource(store, item.sourceKey, { url: item.sourceUrl, name: item.sourceName });
   const episodes = detail ? (reversed ? [...detail.episodes].reverse() : detail.episodes) : [];
   const info = detail?.videoInfo;
 
@@ -146,6 +148,8 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
             <h2 className="text-lg font-semibold text-content break-words">{item.name}</h2>
             <span className="text-sm text-faint">{item.sourceName}</span>
           </div>
+          <FavoriteButton video={{ sourceKey: item.sourceKey, sourceUrl: item.sourceUrl || favoriteSource?.url,
+            sourceDetail: favoriteSource?.detail, vodId: item.vodId, title: item.name, pic: item.pic, totalEpisodes: detail?.episodes.length }} compact />
           <button
             className="p-1.5 rounded-md text-muted hover:text-content hover:bg-hover shrink-0"
             onClick={onClose}

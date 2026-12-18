@@ -1,5 +1,7 @@
 'use client';
 
+import { getVideoPrefetcher, getNextEpisodePrefetcher } from '@/lib/video-prefetcher';
+
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
@@ -654,11 +656,12 @@ function VideoCachePanel() {
     <div className="space-y-3 pt-3 mt-3 border-t border-line">
       <ToggleRow
         label="片段本地缓存"
-        description="暂停或观看时把后续分片缓存到浏览器本地，二次播放与断网卡顿时直接命中（存储于本机，不计入配置导出）"
+        description="默认关闭以节省流量。手动开启后仅在前台播放时预取当前集；暂停即停止，不提前缓存下一集。已有片段保留在本机。"
         checked={enabled}
         onChange={(v) => {
           const next = saveCacheSettings({ enabled: v });
           setEnabled(next.enabled);
+          if (!next.enabled) { getVideoPrefetcher().stop(); getNextEpisodePrefetcher().stop(); }
         }}
       />
       <div className="flex items-center justify-between text-xs text-faint">

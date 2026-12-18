@@ -5,7 +5,7 @@ import { documentBaseURI } from './m3u8';
  * 视频片段本地缓存层。
  *
  * 职责边界：Cache Storage 读写 + IndexedDB（Dexie segmentMeta 表）元数据 + 两轮 LRU 淘汰。
- * 不做任何与播放器状态相关的判断，因此预取循环可以在视频暂停、页面切到后台时继续工作。
+ * 本层不判断播放器状态；个人版由 player-shell 在暂停、切后台和卸载时停止预取。
  *
  * 为什么不用 Service Worker：
  *   1. 播放器本来就在替换 hls.js 的 loader（广告过滤 + 缓存命中），叠加 cache-first 零注册成本；
@@ -32,13 +32,14 @@ export interface CacheSettings {
 }
 
 export const DEFAULT_CACHE_SETTINGS: CacheSettings = {
-  enabled: true,
-  horizonSeconds: 300,
-  maxBytesPerEpisode: 800 * 1024 * 1024,
-  maxTotalBytes: 2 * 1024 * 1024 * 1024,
+  enabled: false,
+  horizonSeconds: 60,
+  maxBytesPerEpisode: 100 * 1024 * 1024,
+  maxTotalBytes: 300 * 1024 * 1024,
 };
 
 const SETTINGS_KEY = 'libretv-video-cache-settings';
+const POLICY_KEY = 'libretv-personal-cache-policy-v1';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -47,7 +48,7 @@ function clamp(value: number, min: number, max: number): number {
 export function normalizeCacheSettings(input: unknown): CacheSettings {
   const raw = (input ?? {}) as Partial<CacheSettings>;
   return {
-    enabled: raw.enabled !== false,
+    enabled: raw.enabled === true,
     // 0 = 无限（铺满到片尾）；否则 60s ~ 7200s
     horizonSeconds: raw.horizonSeconds === 0 ? 0 : clamp(raw.horizonSeconds ?? DEFAULT_CACHE_SETTINGS.horizonSeconds, 60, 7200),
     maxBytesPerEpisode: clamp(raw.maxBytesPerEpisode ?? DEFAULT_CACHE_SETTINGS.maxBytesPerEpisode, 50 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
@@ -58,7 +59,15 @@ export function normalizeCacheSettings(input: unknown): CacheSettings {
 export function loadCacheSettings(): CacheSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return normalizeCacheSettings(raw ? JSON.parse(raw) : undefined);
+    const settings = normalizeCacheSettings(raw ? JSON.parse(raw) : undefined);
+    // 私人站点首次升级关闭旧的自动预取；之后尊重用户手动开启。
+    if (localStorage.getItem(POLICY_KEY) !== '1') {
+      const migrated = { ...settings, ...DEFAULT_CACHE_SETTINGS };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+      localStorage.setItem(POLICY_KEY, '1');
+      return migrated;
+    }
+    return settings;
   } catch {
     return { ...DEFAULT_CACHE_SETTINGS };
   }

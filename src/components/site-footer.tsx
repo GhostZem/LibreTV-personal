@@ -103,6 +103,8 @@ export function SiteFooter() {
         </a>
         {' · '}
         AGPL-3.0 License
+        {' · '}
+        <a href="https://github.com/GhostZem/LibreTV-personal/tree/personal-stable" target="_blank" rel="noopener noreferrer" className="hover:text-accent">本站修改源码</a>
       </p>
     </footer>
   );

@@ -11,10 +11,9 @@ import {
 /**
  * 前向片段预取器。
  *
- * 设计要点（这是「视频暂停也继续缓存」的全部秘密）：
+ * 设计边界：
  *   预取循环体内**不读取任何播放状态**——不判断 paused、不判断 document.hidden、
- *   不听播放器事件。循环体只有 fetch 与 cache 写入，因此视频暂停、页面切到
- *   后台标签页时，队列仍会继续推进。
+ *   不听播放器事件。循环体只有 fetch 与 cache 写入，由 player-shell 在暂停或切后台时调用 stop()。
  *
  *   `setThrottled()` 是「临时让出带宽」（播放卡顿时由调用方触发），与
  *   「暂停视频就停缓存」是两件事，不要混用。
@@ -117,6 +116,7 @@ export class VideoPrefetcher {
   ensure(options: PrefetchOptions): void {
     const settings = loadCacheSettings();
     if (!settings.enabled || !shouldPrefetch()) {
+      this.stop();
       this.setState({ state: 'disabled', cached: 0, total: 0, bytes: 0 });
       return;
     }

@@ -1,5 +1,6 @@
 'use client';
 
+import type { WatchChanges, WatchResponse } from './watch-sync-model';
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
 
 /**
@@ -107,6 +108,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => request<AuthStatusResponse>('/api/status'),
+
+  watchSync: () => request<WatchResponse>('/api/watch-sync', { cache: 'no-store', signal: AbortSignal.timeout(12_000) }),
+  saveWatchSync: (changes: WatchChanges, keepalive = false) => request<WatchResponse>('/api/watch-sync', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes),
+    keepalive, cache: 'no-store', signal: AbortSignal.timeout(12_000),
+  }),
 
   login: (password: string) =>
     request<{ success: boolean }>('/api/auth', {

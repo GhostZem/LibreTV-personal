@@ -1010,7 +1010,8 @@ export function resolveSource(
   fallback?: { url?: string; detail?: string; name?: string }
 ): SourceConfig | undefined {
   const found = store.customAPIs.find((a) => a.key === key) ?? store.envSources.find((a) => a.key === key);
-  if (found) return found;
+  // 历史记录的 API 地址比设备本地的 key 更可靠，避免 env_N 或 custom_N 同名冲突。
+  if (found && (!fallback?.url || found.url.replace(/\/+$/, '') === fallback.url.replace(/\/+$/, ''))) return found;
   if (fallback?.url) {
     return {
       key,

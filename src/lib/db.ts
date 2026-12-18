@@ -1,4 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
+import { queueWatchClear, queueWatchHistory, type WatchOutboxEntry, type WatchMetaEntry } from './watch-sync-queue';
+import { MAX_FAVORITES, validWatchHistory, watchKey, type WatchHistory } from './watch-sync-model';
 import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
@@ -18,6 +20,7 @@ export interface HistoryEntry {
   id: string;
   sourceKey: string;
   sourceUrl?: string;
+  sourceDetail?: string;
   vodId: string;
   title: string;
   pic?: string;
@@ -26,6 +29,7 @@ export interface HistoryEntry {
   playbackPosition: number;
   duration: number;
   timestamp: number;
+  completed?: boolean;
 }
 
 export interface ProgressEntry {
@@ -83,6 +87,9 @@ export const db = new Dexie('libretv') as Dexie & {
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
+  watchOutbox: EntityTable<WatchOutboxEntry, 'key'>;
+  watchMeta: EntityTable<WatchMetaEntry, 'id'>;
+  favorites: EntityTable<WatchHistory & { key: string }, 'key'>;
 };
 
 db.version(1).stores({
@@ -102,21 +109,41 @@ db.version(3).stores({
   downloads: 'id, createdAt',
 });
 
+db.version(4).stores({ watchOutbox: 'key', watchMeta: 'id' });
+db.version(5).stores({ favorites: 'key, timestamp' });
+
 export const MAX_HISTORY = 100;
 export const MAX_SEARCH_HISTORY = 10;
 
-export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
+export async function setFavorite(history: WatchHistory, enabled: boolean): Promise<void> {
+  if (!validWatchHistory(history)) throw new Error('影片信息不完整，暂时无法收藏');
+  await db.transaction('rw', db.favorites, db.watchOutbox, db.watchMeta, async () => {
+    const key = watchKey(history);
+    if (enabled) {
+      if (!(await db.favorites.get(key)) && await db.favorites.count() >= MAX_FAVORITES)
+        throw new Error('最多收藏 100 部影片，请先移除部分收藏');
+      await db.favorites.put({ ...history, key, timestamp: Date.now() });
+    } else await db.favorites.delete(key);
+    await queueWatchHistory(db, history, !enabled, 'favorite');
+  });
+}
+
+
+export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>, options: { sync?: boolean } = {}): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
   const existing = await db.history.get(id);
   const merged: HistoryEntry = {
     ...existing,
     ...entry,
     id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
+    playbackPosition: existing?.episodeIndex !== entry.episodeIndex ? entry.playbackPosition :
+      entry.playbackPosition > 0 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
+    completed: entry.completed ?? (existing?.episodeIndex === entry.episodeIndex ? existing?.completed : false),
     duration: entry.duration || existing?.duration || 0,
     timestamp: Date.now(),
   };
   await db.history.put(merged);
+  if (options.sync !== false) await queueWatchHistory(db, merged);
   // 淘汰最旧记录
   const count = await db.history.count();
   if (count > MAX_HISTORY) {
@@ -129,26 +156,34 @@ export async function updateHistoryProgress(
   sourceKey: string,
   vodId: string,
   position: number,
-  duration: number
+  duration: number,
+  episodeIndex?: number
 ): Promise<void> {
+  if (!Number.isFinite(position) || position < 0 || !Number.isFinite(duration) || duration <= 0) return;
   const id = `${sourceKey}_${vodId}`;
   const existing = await db.history.get(id);
   if (!existing) return;
-  if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
-  await db.history.update(id, {
-    playbackPosition: position,
-    duration,
-    timestamp: Date.now(),
-  });
+  if (existing.episodeIndex === (episodeIndex ?? existing.episodeIndex) && !existing.completed &&
+      Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
+  const updated = { ...existing, playbackPosition: position, duration, completed: false,
+    episodeIndex: episodeIndex ?? existing.episodeIndex, timestamp: Date.now() };
+  await db.history.put(updated);
+  await queueWatchHistory(db, updated);
 }
 
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {
+  const entry = await db.history.get(`${sourceKey}_${vodId}`);
   await db.history.delete(`${sourceKey}_${vodId}`);
+  if (entry) await queueWatchHistory(db, entry, true);
 }
 
 export async function clearAllHistory(): Promise<void> {
   // 一并清进度表：否则从历史重新打开时可能取到已清空的旧进度
-  await Promise.all([db.history.clear(), db.progress.clear()]);
+  await db.transaction('rw', db.history, db.progress, db.watchOutbox, db.watchMeta, async () => {
+    await db.history.clear();
+    await db.progress.clear();
+    await queueWatchClear(db);
+  });
 }
 
 export function progressKeyOf(sourceKey: string, vodId: string, episodeIndex: number): string {
@@ -156,7 +191,7 @@ export function progressKeyOf(sourceKey: string, vodId: string, episodeIndex: nu
 }
 
 export async function saveProgress(sourceKey: string, vodId: string, episodeIndex: number, position: number, duration: number): Promise<void> {
-  if (!duration || position < 1) return;
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position) || position < 1) return;
   await db.progress.put({
     key: progressKeyOf(sourceKey, vodId, episodeIndex),
     position,
@@ -167,6 +202,12 @@ export async function saveProgress(sourceKey: string, vodId: string, episodeInde
 
 export async function clearProgress(sourceKey: string, vodId: string, episodeIndex: number): Promise<void> {
   await db.progress.delete(progressKeyOf(sourceKey, vodId, episodeIndex));
+  const history = await db.history.get(`${sourceKey}_${vodId}`);
+  if (history && history.episodeIndex === episodeIndex) {
+    const completed = { ...history, playbackPosition: 0, completed: true, timestamp: Date.now() };
+    await db.history.put(completed);
+    await queueWatchHistory(db, completed);
+  }
 }
 
 export async function addSearchHistory(text: string): Promise<void> {
@@ -219,9 +260,13 @@ export async function exportConfig(): Promise<string> {
   flushPendingPersist();
   const history = await db.history.toArray();
   const settings = localStorage.getItem(PERSIST_KEY);
+  const progress = await db.progress.toArray();
+  const favorites = await db.favorites.toArray();
 
   const data: Record<string, unknown> = {
     viewingHistory: JSON.stringify(history),
+    viewingProgress: JSON.stringify(progress),
+    favorites: JSON.stringify(favorites),
   };
   if (settings) data[PERSIST_KEY] = settings;
 
@@ -252,13 +297,17 @@ export async function importConfig(content: string): Promise<void> {
     // 兼容旧版历史结构（含全集 URL 列表），只迁移定位信息
     const legacy = JSON.parse(data['viewingHistory']) as Record<string, unknown>[];
     for (const item of legacy.slice(0, MAX_HISTORY)) {
-      const sourceKey = String(item.sourceCode || item.sourceName || '');
-      const vodId = String(item.vod_id || '');
+      const sourceKey = String(item.sourceKey || item.sourceCode || item.sourceName || '');
+      const vodId = String(item.vodId || item.vod_id || '');
       const title = String(item.title || '未知视频');
       if (!sourceKey || !vodId) continue;
-      const totalEpisodes = Array.isArray(item.episodes) ? item.episodes.length : 0;
+      const totalEpisodes = typeof item.totalEpisodes === 'number' ? item.totalEpisodes : Array.isArray(item.episodes) ? item.episodes.length : 0;
       await upsertHistory({
         sourceKey,
+        sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
+        sourceDetail: typeof item.sourceDetail === 'string' ? item.sourceDetail : undefined,
+        pic: typeof item.pic === 'string' ? item.pic : undefined,
+        completed: item.completed === true,
         vodId,
         title,
         episodeIndex: typeof item.episodeIndex === 'number' ? item.episodeIndex : 0,
@@ -268,6 +317,19 @@ export async function importConfig(content: string): Promise<void> {
         timestamp: typeof item.timestamp === 'number' ? item.timestamp : Date.now(),
       });
     }
+  }
+  if (typeof data['viewingProgress'] === 'string') {
+    const progress = JSON.parse(data['viewingProgress']) as ProgressEntry[];
+    if (Array.isArray(progress)) for (const entry of progress.slice(0, 1000)) {
+      if (typeof entry.key === 'string' && Number.isFinite(entry.position) && entry.position >= 0 &&
+          Number.isFinite(entry.duration) && entry.duration > 0 && Number.isFinite(entry.updatedAt))
+        await db.progress.put(entry);
+    }
+  }
+  if (typeof data['favorites'] === 'string') {
+    const favorites: unknown = JSON.parse(data['favorites']);
+    if (Array.isArray(favorites)) for (const entry of favorites.slice(0, MAX_FAVORITES))
+      if (validWatchHistory(entry)) await setFavorite(entry, true);
   }
 }
 

@@ -4,6 +4,15 @@ import { buildSegmentCacheKey, clearVideoCache } from './video-cache';
 import { parseM3u8Playlist } from './m3u8-parse';
 import { rewriteM3u8 } from './m3u8';
 
+// 原有预取测试显式开启缓存，不依赖产品默认值。
+beforeEach(() => {
+  const values = new Map([['libretv-video-cache-settings', JSON.stringify({ enabled: true })],
+    ['libretv-personal-cache-policy-v1', '1']]);
+  vi.stubGlobal('localStorage', { getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => { values.set(k, v); } });
+  vi.stubGlobal('navigator', {});
+});
+
 afterEach(async () => {
   vi.unstubAllGlobals();
   vi.useRealTimers();

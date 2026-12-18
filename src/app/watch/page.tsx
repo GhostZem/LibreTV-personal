@@ -40,6 +40,8 @@ import {
   upsertHistory,
   db,
 } from '@/lib/db';
+import { FavoriteButton } from '@/components/favorites';
+import { syncWatchNow } from '@/lib/watch-sync-client';
 import { cn, formatTime } from '@/lib/utils';
 
 /**
@@ -166,17 +168,27 @@ function WatchContent() {
     const urlPos = parseInt(searchParams.get('position') || '0', 10) || 0;
     if (urlPos > 0) return urlPos;
     if (!vodId) return 0;
+    await syncWatchNow();
     const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
     return entry?.position ?? 0;
   }, [searchParams, sourceKey, vodId, currentIndex]);
+
+  // 序列化写入，确保“播放结束”不会被尚未完成的旧进度写回覆盖。
+  const progressWriteRef = useRef<Promise<void>>(Promise.resolve());
+  const enqueuePlaybackWrite = useCallback((write: () => Promise<void>) => {
+    const next = progressWriteRef.current.catch(() => {}).then(write);
+    progressWriteRef.current = next;
+    return next;
+  }, []);
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
     if (!verified || !sourceKey || !currentUrl) return;
     const timer = setTimeout(() => {
-      upsertHistory({
+      void enqueuePlaybackWrite(() => upsertHistory({
         sourceKey,
         sourceUrl: source?.url,
+        sourceDetail: source?.detail,
         vodId: vodId || currentUrl,
         title: videoTitle,
         pic: detailQuery.data?.videoInfo?.cover,
@@ -185,7 +197,7 @@ function WatchContent() {
         playbackPosition: 0,
         duration: 0,
         timestamp: Date.now(),
-      }).catch(() => {});
+      }, { sync: false })).catch(() => {});
     }, 2000);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -195,12 +207,22 @@ function WatchContent() {
   const handleProgress = useCallback(
     (position: number, duration: number) => {
       if (vodId) {
-        saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
-        updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
+        void enqueuePlaybackWrite(async () => {
+          await saveProgress(sourceKey, vodId, currentIndex, position, duration);
+          await updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration, currentIndex);
+        }).catch(() => {});
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl]
+    [sourceKey, vodId, currentIndex, currentUrl, enqueuePlaybackWrite]
   );
+
+  const handlePause = useCallback((position: number, duration: number) => {
+    if (!vodId) return;
+    void enqueuePlaybackWrite(async () => {
+      await saveProgress(sourceKey, vodId, currentIndex, position, duration);
+      await updateHistoryProgress(sourceKey, vodId, position, duration, currentIndex);
+    }).then(() => syncWatchNow(true)).catch(() => {});
+  }, [sourceKey, vodId, currentIndex, enqueuePlaybackWrite]);
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
   const autoNextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -209,11 +231,11 @@ function WatchContent() {
   }, []);
 
   const handleEnded = useCallback(() => {
-    if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    if (vodId) void enqueuePlaybackWrite(() => clearProgress(sourceKey, vodId, currentIndex)).then(() => syncWatchNow(true)).catch(() => {});
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, enqueuePlaybackWrite]);
 
   // 快捷键（Shift+I/O/S/E）记录片段：校验后写入
   const handleRecordSegment = useCallback(
@@ -299,6 +321,8 @@ function WatchContent() {
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {vodId && <FavoriteButton video={{ sourceKey, sourceUrl: source.url, sourceDetail: source.detail,
+              vodId, title: videoTitle, pic: detailQuery.data?.videoInfo.cover, totalEpisodes: episodes.length }} compact />}
             <button
               className="btn-ghost btn-sm"
               onClick={() => {
@@ -348,7 +372,7 @@ function WatchContent() {
                   nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
                   getRestorePosition={getRestorePosition}
                   onTimeUpdate={handleProgress}
-                  onPause={handleProgress}
+                  onPause={handlePause}
                   onEnded={handleEnded}
                   hasPrevEpisode={currentIndex > 0}
                   hasNextEpisode={episodes.length > 0 && currentIndex < episodes.length - 1}

@@ -16,6 +16,7 @@ export type IconName =
   | 'plus'
   | 'search'
   | 'clock'
+  | 'star'
   | 'check'
   | 'arrowDown'
   | 'undo'
@@ -71,6 +72,7 @@ const PATHS: Record<IconName, ReactNode> = {
       d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"
     />
   ),
+  star: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m12 3 2.8 5.7 6.3.9-4.55 4.43L17.6 20.3 12 17.35l-5.6 2.95 1.05-6.27L2.9 9.6l6.3-.9L12 3Z" />,
   clock: (
     <path
       strokeLinecap="round"

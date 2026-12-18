@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { loadRecommendations, validItems } from '@/lib/recommendation-resilience';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
@@ -37,8 +38,17 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
   const query = useInfiniteQuery({
     queryKey: ['douban-scroll', type, tag, RECOMMEND_PAGE_SIZE],
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => api.douban(type, tag, pageParam, RECOMMEND_PAGE_SIZE, signal),
-    getNextPageParam: (last, pages, offset) => nextRecommendationOffset(last, pages, offset),
+    queryFn: ({ pageParam, signal }) => pageParam > 0
+      ? api.douban(type, tag, pageParam, RECOMMEND_PAGE_SIZE, signal)
+      : loadRecommendations({
+        key: 'douban:' + type + ':' + tag, signal, valid: validItems,
+        load: (s) => api.douban(type, tag, 0, RECOMMEND_PAGE_SIZE, s),
+        fallback: tag === '热门' ? {
+          label: type === 'movie' ? '电影周榜' : '国产剧周榜',
+          load: (s) => api.hotList(type === 'movie' ? 'douban_movie_weekly' : 'douban_tv_chinese', s),
+        } : undefined,
+      }),
+    getNextPageParam: (last, pages, offset) => ('snapshot' in last && last.snapshot) ? undefined : nextRecommendationOffset(last, pages, offset),
     retry: false,
   });
 
@@ -92,6 +102,9 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
         ))}
       </div>
 
+      {query.data?.pages[0] && 'notice' in query.data.pages[0] && (
+        <RecommendationNotice text={String(query.data.pages[0].notice || '')} retry={() => void query.refetch()} busy={query.isFetching} />
+      )}
       {query.isError && items.length === 0 ? (
         <div className="text-center text-sm text-faint py-8">
           <p>推荐内容加载失败</p>
@@ -134,7 +147,17 @@ function BangumiView({ onPick }: { onPick: (title: string) => void }) {
 
   const query = useQuery({
     queryKey: ['bangumi-calendar'],
-    queryFn: ({ signal }) => api.bangumiCalendar(signal),
+    queryFn: ({ signal }) => loadRecommendations({
+      key: 'bangumi', signal, load: (s) => api.bangumiCalendar(s),
+      valid: (v): v is import('@/lib/types').BangumiCalendarResponse => {
+        const days = (v as import('@/lib/types').BangumiCalendarResponse | null)?.days;
+        return Array.isArray(days) && days.length > 0 && days.length <= 7 &&
+          days.some(d => validItems(d)) &&
+          days.every(d => Number.isInteger(d.weekday) && d.weekday >= 1 && d.weekday <= 7 &&
+            Array.isArray(d.items) && (d.items.length === 0 || validItems(d)));
+      },
+    }),
+    retry: false,
   });
 
   let items: DoubanItem[] = [];
@@ -157,8 +180,12 @@ function BangumiView({ onPick }: { onPick: (title: string) => void }) {
         ))}
       </div>
 
-      {query.isError ? (
-        <p className="text-center text-sm text-faint py-8">推荐内容加载失败，可稍后重试或在设置中关闭</p>
+      {query.data?.notice && <RecommendationNotice text={query.data.notice} retry={() => void query.refetch()} busy={query.isFetching} />}
+      {query.isError && items.length === 0 ? (
+        <div className="text-center text-sm text-faint py-8">
+          <p>推荐暂时加载失败，仍可用上方搜索找片</p>
+          <button className="btn-ghost btn-sm mt-2" onClick={() => void query.refetch()}>重试推荐</button>
+        </div>
       ) : query.isLoading ? (
         <GridSkeleton />
       ) : (
@@ -187,7 +214,17 @@ function HotListView({ onPick }: { onPick: (title: string) => void }) {
 
   const query = useQuery({
     queryKey: ['hot-list', listId],
-    queryFn: ({ signal }) => api.hotList(listId, signal),
+    queryFn: ({ signal }) => loadRecommendations({
+      key: 'hot-list:' + listId, signal, valid: validItems,
+      load: (s) => api.hotList(listId, s),
+      fallback: {
+        label: listId === 'douban_movie_weekly' ? '豆瓣热门电影' : listId.includes('show') ? '豆瓣综艺' : listId === 'douban_tv_chinese' ? '豆瓣国产剧' : '豆瓣热门剧集',
+        load: (s) => api.douban(listId === 'douban_movie_weekly' ? 'movie' : 'tv',
+          listId.includes('show') ? '综艺' : listId === 'douban_tv_chinese' ? '国产剧' : '热门',
+          0, RECOMMEND_PAGE_SIZE, s),
+      },
+    }),
+    retry: false,
   });
 
   const items = query.data?.items ?? [];
@@ -202,8 +239,12 @@ function HotListView({ onPick }: { onPick: (title: string) => void }) {
         ))}
       </div>
 
-      {query.isError ? (
-        <p className="text-center text-sm text-faint py-8">推荐内容加载失败，可稍后重试或在设置中关闭</p>
+      {query.data?.notice && <RecommendationNotice text={query.data.notice} retry={() => void query.refetch()} busy={query.isFetching} />}
+      {query.isError && items.length === 0 ? (
+        <div className="text-center text-sm text-faint py-8">
+          <p>推荐暂时加载失败，仍可用上方搜索找片</p>
+          <button className="btn-ghost btn-sm mt-2" onClick={() => void query.refetch()}>重试推荐</button>
+        </div>
       ) : query.isLoading ? (
         <GridSkeleton />
       ) : (
@@ -215,6 +256,12 @@ function HotListView({ onPick }: { onPick: (title: string) => void }) {
       )}
     </section>
   );
+}
+
+function RecommendationNotice({ text, retry, busy }: { text: string; retry: () => void; busy: boolean }) {
+  return <div role="status" className="text-xs text-muted mb-3 flex items-center gap-2">
+    <span>{text}</span><button className="btn-ghost btn-sm" disabled={busy} onClick={retry}>{busy ? '更新中…' : '重新更新'}</button>
+  </div>;
 }
 
 function GridSkeleton() {

@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import Link from 'next/link';
 import { Drawer } from './drawer';
+import { WatchSyncIndicator } from './watch-sync';
+import { syncWatchNow } from '@/lib/watch-sync-client';
 import { ConfirmDialog } from './confirm-dialog';
 import { EmptyState, LoadingState } from './states';
 import { Icon } from './icon';
@@ -42,6 +44,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
   // 关闭后重置搜索词：下次打开回到完整列表，不残留上次的过滤状态
   useEffect(() => {
     if (!open) setQuery('');
+    else void syncWatchNow();
   }, [open]);
 
   const keyword = query.trim().toLowerCase();
@@ -97,6 +100,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
         ) : undefined
       }
     >
+      <WatchSyncIndicator />
       {!history ? (
         <LoadingState />
       ) : total === 0 ? (
@@ -123,7 +127,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
         open={confirmClear}
         danger
         title="清空全部观看历史？"
-        message={history ? `将删除 ${history.length} 条观看记录，此操作不可撤销。` : undefined}
+        message={history ? `将删除 ${history.length} 条观看记录和续播位置。云同步开启时也会同步清空其他设备；收藏保留。此操作不可撤销。` : undefined}
         confirmLabel="清空"
         onCancel={() => setConfirmClear(false)}
         onConfirm={() => {
@@ -143,7 +147,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
   const envSources = useAppStore((s) => s.envSources);
   const { toast } = useToast();
   const [imgFailed, setImgFailed] = useState(false);
-  const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+  const source = resolveSource({ customAPIs, envSources }, item.sourceKey, { url: item.sourceUrl, detail: item.sourceDetail });
 
   const hasPercent =
     item.playbackPosition > 10 && item.duration > 0 && item.playbackPosition < item.duration * 0.95;
@@ -189,7 +193,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
         href={href}
         onClick={() => {
           // 点击即同步一次时间戳，置顶最近观看
-          upsertHistory({ ...item, timestamp: Date.now() }).catch(() => {});
+          upsertHistory({ ...item, timestamp: Date.now() }, { sync: false }).catch(() => {});
         }}
         className="block bg-card hover:bg-hover rounded-lg p-3 pr-10 transition-colors"
       >
@@ -214,6 +218,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
             <div className="text-sm font-medium text-content truncate">{item.title}</div>
             <div className="text-xs text-faint mt-0.5 flex items-center gap-1.5 flex-wrap">
               {item.totalEpisodes > 0 && <span>第 {item.episodeIndex + 1}/{item.totalEpisodes} 集</span>}
+              {item.completed && <span>· 本集已看完</span>}
               {hasPercent && <span>· {formatTime(item.playbackPosition)}</span>}
               <span>· {formatRelativeTime(item.timestamp)}</span>
             </div>
