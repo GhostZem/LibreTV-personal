@@ -65,7 +65,8 @@ export function syncWatchNow(urgent = false): Promise<void> {
         if (urgent) break;
       }
       if (active()) notify({ phase: 'synced', lastSyncedAt: Date.now() });
-    } catch {
+    } catch (error) {
+      console.warn('[LibreTV] Watch sync failed:', error instanceof Error ? error.name + ': ' + error.message : 'unknown error');
       if (active()) notify({ ...status, phase: 'offline' });
     }
   })().finally(() => {
