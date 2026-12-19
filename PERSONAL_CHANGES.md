@@ -51,12 +51,12 @@
 ## 发布
 
 1. 在 GitHub 建立公开 fork GhostZem/LibreTV-personal；从上述 v2.24.0 commit 创建 personal-stable 分支并提交本次变更。
-2. 启用该 fork 的 Actions；personal-image 工作流只构建 linux/amd64，发布 ghcr.io/ghostzem/libretv-personal:2.24.0-personal.1。
+2. 启用该 fork 的 Actions；personal-image 工作流只构建 linux/amd64，发布 ghcr.io/ghostzem/libretv-personal:2.24.0-personal.3。
 3. 首次发布后核对 GHCR 包可公开拉取，确认没有运行时环境变量被打进镜像。
 4. Render 原服务 Settings → Image → Source 改为经验证的镜像，最好使用构建输出的完整 sha256 digest。
 5. 保留现有 PASSWORD、DEFAULT_SOURCES、PORT、HOSTNAME；费用方案保持 Free。
 6. 同时配置以上三项云同步变量，PASSWORD 保持现有值。
-7. 等部署成功后检查 /api/status：version 应为 2.24.0-personal.1，passwordRequired 应为 true；再验证四源、推荐和播放。
+7. 等部署成功后检查 /api/status：version 应为 2.24.0-personal.3，passwordRequired 应为 true；再验证四源、推荐和播放。
 
 ## 回退
 
@@ -64,4 +64,4 @@ Render 镜像恢复 ghcr.io/librespark/libretv:2.24.0 并重新部署；环境�
 
 ## 当前边界
 
-本地代码可用不代表已经上线。Upstash Free 数据库已创建并验证真实 CAS 写入；GitHub 浏览器尚未登录，发布镜像、配置服务器令牌和真实多设备线上验收仍待完成。
+Render 使用平台注入的 RENDER_EXTERNAL_URL 校验同步请求来源，避免用容器内网地址误判。绑定自定义域名时需要同步调整可信来源。上线后需确认实际的云端读写和设备续播。

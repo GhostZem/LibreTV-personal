@@ -16,11 +16,29 @@ export async function GET(req: Request) {
     return json({ enabled: true, state, serverNow: Date.now() });
   } catch { return json({ error: '云端进度暂时不可用，本机记录仍然保留' }, 502); }
 }
+// Render 在容器前终止 TLS，框架看到的地址可能是内部 HTTP 地址。
+// 优先使用平台提供的公网地址，不从客户端的转发头中推断可信来源。
+function isLocalWrite(req: Request): boolean {
+  const site = req.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin') return false;
+  const origin = req.headers.get('origin');
+  if (origin === null) return true; // 非浏览器客户端仍须提供有效登录凭据和 JSON。
+  const external = process.env.RENDER_EXTERNAL_URL;
+  if (external) {
+    try {
+      const url = new URL(external);
+      return url.protocol === 'https:' && origin === url.origin;
+    } catch { return false; }
+  }
+  const url = new URL(req.url);
+  const host = req.headers.get('host') || url.host;
+  return origin === url.protocol + '//' + host;
+}
+
 export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) { guarded.headers.set('Cache-Control', 'private, no-store'); return guarded; }
-  const origin = req.headers.get('origin');
-  if (req.headers.get('sec-fetch-site') === 'cross-site' || (origin && origin !== new URL(req.url).origin))
+  if (!isLocalWrite(req))
     return json({ error: '不允许跨站修改进度' }, 403);
   if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))
     return json({ error: '仅接受 JSON 数据' }, 415);

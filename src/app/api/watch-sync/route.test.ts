@@ -9,6 +9,7 @@ const changes = () => ({ records: [{ key: watchKey(history), changedAt: 1000, ch
 let stored: string | null;
 let requests: (string | number)[][];
 beforeEach(() => {
+  vi.stubEnv('RENDER_EXTERNAL_URL', '');
   vi.stubEnv('PASSWORD', 'only-for-unit-tests');
   vi.stubEnv('UPSTASH_REDIS_REST_URL', 'https://unit-test.upstash.io');
   vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', 'dummy-private-token');
@@ -68,6 +69,29 @@ describe('观看同步 API 与持久化', () => {
     expect((await POST(req(changes()))).status).toBe(200);
     expect(JSON.parse(stored!).records).toHaveLength(2);
     expect(requests.filter(args => args[0] === 'EVAL')).toHaveLength(2);
+  });
+  it('Render 内部地址与 HTTPS 网站不同也能写入和读回', async () => {
+    vi.stubEnv('RENDER_EXTERNAL_URL', 'https://tv.example/');
+    const received = req(changes(), { origin: 'https://tv.example', 'sec-fetch-site': 'same-origin' });
+    const internal = new Request('http://0.0.0.0:8080/api/watch-sync', {
+      method: 'POST', headers: received.headers, body: await received.text(),
+    });
+    expect((await POST(internal)).status).toBe(200);
+    expect((await (await GET(req())).json()).state.records[0].history.playbackPosition).toBe(50);
+  });
+  it('本机开发环境以浏览器实际访问的主机和端口核对来源', async () => {
+    expect((await POST(req(changes(), { host: 'localhost:8098', origin: 'https://localhost:8098' }))).status).toBe(200);
+    expect((await POST(req(changes(), { host: 'localhost:8098', origin: 'https://localhost:8099' }))).status).toBe(403);
+  });
+  it('代理环境拒绝伪造转发头、错误协议、同站不同源和跨站请求', async () => {
+    vi.stubEnv('RENDER_EXTERNAL_URL', 'https://tv.example');
+    for (const origin of ['null', 'https://site.example', 'http://tv.example', 'https://tv.example.evil.test']) {
+      expect((await POST(req(changes(), { origin, 'x-forwarded-host': 'site.example' }))).status).toBe(403);
+    }
+    for (const site of ['same-site', 'cross-site']) {
+      expect((await POST(req(changes(), { origin: 'https://tv.example', 'sec-fetch-site': site }))).status).toBe(403);
+    }
+    expect(requests).toHaveLength(0);
   });
   it('拒绝跨站写入、错误格式和超大请求', async () => {
     expect((await POST(req(changes(), { origin: 'https://evil.example' }))).status).toBe(403);

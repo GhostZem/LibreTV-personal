@@ -39,10 +39,10 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: |
-            ${{ steps.image.outputs.name }}:2.24.0-personal.2
+            ${{ steps.image.outputs.name }}:2.24.0-personal.3
             ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=2.24.0-personal.2
+            org.opencontainers.image.version=2.24.0-personal.3
